@@ -1,0 +1,21 @@
+# How this appears on Learn, the Wunderkammer Labs learning library. Change it here, not in Learn.
+title: Museum handwriting OCR with Colab
+description: Turn scans of handwritten museum records into structured data. You run two handwriting
+  recognition tools in your browser, extract key fields and chart the results. No coding experience needed.
+topics:
+  - digitization-ocr
+  - data-workflows
+tools:
+  - Google Colab
+  - Python
+difficulty: Beginner
+duration: About 30 minutes
+license:
+  name: Apache License 2.0 (license identified in source)
+  path: LICENSE
+attachments:
+  - path: notebooks/museum_handwritten_ocr_colab.ipynb
+    page: README.md
+    label: Colab OCR notebook
+anchors:
+  "#glossary-plainenglish-definitions": "#beginner-friendly-glossary"
