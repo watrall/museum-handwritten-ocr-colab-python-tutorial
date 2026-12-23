@@ -92,6 +92,8 @@ print("Colab runtime ready. Run cells with Shift+Enter.")
 
 Press **Shift+Enter** and you should see the message appear. If it does, your environment is ready to go.
 
+If you’d rather not copy the code yourself, [open the ready-made notebook in Colab](https://colab.research.google.com/github/watrall/museum-handwritten-ocr-colab-python-tutorial/blob/main/notebooks/museum_handwritten_ocr_colab.ipynb). It contains every code cell below.
+
 
 
 ## 1. Install the tools we’ll use
@@ -158,6 +160,13 @@ list(uploaded.keys())
 
 > Tip: Click the **folder icon** on the left side of Colab to browse files you’ve uploaded.
 
+**No records of your own yet?** Practice with these two public domain pages. They are the ones shown in the pictures below.
+
+- **Illinois (easier):** a [bird catalog page](https://archive.org/download/museumaccessionl1175univ/page/n61_w2000.jpg) from the [University of Illinois Museum of Natural History](https://archive.org/details/museumaccessionl1175univ), in neat, round handwriting.
+- **Wellcome (harder):** an [auction inventory page](https://iiif.wellcomecollection.org/image/b31645409_0023.jp2/full/2000,/0/default.jpg) from 1911, held by the [Wellcome Collection](https://wellcomecollection.org/works/bh7wkxjd), in fast, slanted handwriting.
+
+![Two handwritten pages side by side: a neat Illinois bird catalog in columns, and a Wellcome auction inventory in fast, slanted handwriting](images/sample-records.jpg)
+
 
 
 ## 4. Convert PDFs to images
@@ -219,8 +228,14 @@ for p in image_paths:
 print("Processed images:", len(proc_paths))
 from IPython.display import display
 if proc_paths:
-    display(Image.open(proc_paths[0]).resize((600, None)))
+    preview = Image.open(proc_paths[0])
+    preview.thumbnail((600, 900))
+    display(preview)
 ```
+
+Part of the Illinois page before and after this step:
+
+![The same handwriting twice. Before, it is on yellow paper. After, it is gray with darker, crisper strokes](images/preprocessing-before-after.jpg)
 
 > If the result looks over-processed (haloing or artifacts), reduce sharpening or skip it.
 
@@ -251,7 +266,8 @@ reader = easyocr.Reader(['en'], gpu=True)  # set gpu=False if GPU not available
 
 def easyocr_page(path: str):
     # returns list of dicts: text, confidence (0..1), and bbox
-    results = reader.readtext(path, detail=1)
+    # width_ths and height_ths join words that sit close together on the same line
+    results = reader.readtext(path, detail=1, width_ths=1.5, height_ths=1.0)
     lines = []
     for bbox, text, conf in results:
         lines.append({"engine":"easyocr", "text":text, "confidence":float(conf), "bbox":bbox})
@@ -262,22 +278,41 @@ sample_img = proc_paths[0] if proc_paths else None
 pd.DataFrame(easyocr_results[sample_img]).head(10) if sample_img else "No images"
 ```
 
+Each result has a `bbox`, the box where EasyOCR found text. Here are those boxes drawn on the Illinois page. Most hold a word or two, but where the writing is crowded, some boxes catch several lines at once:
+
+![Illinois catalog page with a red box around each piece of text EasyOCR found. Boxes overlap in the crowded Name column](images/easyocr-boxes.jpg)
+
 ### 6B) TrOCR (transformer handwriting model)
-**What:** Page-level transcription using a model tuned for handwriting.  
+**What:** Transcribe the page with a model tuned for handwriting. TrOCR reads **one line at a time**, so we cut out each piece of text EasyOCR found in Step 6A and pass those in. Given a whole page at once, it makes up an answer.  
 **Why:** Often better than traditional OCR on cursive or degraded scans.  
 **Validate:** You see a block of recognized text for a page.
 
 ```python
-trocr = pipeline(task="image-to-text", model="microsoft/trocr-base-handwritten", device_map="auto")
+import torch
+device = 0 if torch.cuda.is_available() else -1  # use the GPU if there is one
+trocr = pipeline(task="image-to-text", model="microsoft/trocr-base-handwritten", device=device)
 
 def trocr_page(path: str) -> str:
+    # TrOCR reads one line at a time, so cut out each line that EasyOCR found
     img = Image.open(path).convert("RGB")
-    out = trocr(img)
-    return out[0].get("generated_text", "") if out else ""
+    crops = []
+    for line in easyocr_results[path]:
+        xs = [point[0] for point in line["bbox"]]
+        ys = [point[1] for point in line["bbox"]]
+        crops.append(img.crop((int(max(0, min(xs) - 8)), int(max(0, min(ys) - 6)),
+                               int(max(xs) + 8), int(max(ys) + 6))))
+    out = trocr(crops, batch_size=8) if crops else []
+    return "\n".join(o[0]["generated_text"] for o in out)
 
 trocr_results = {p: trocr_page(p) for p in proc_paths}
 print((trocr_results[sample_img] or "")[:400] if sample_img else "No images")
 ```
+
+These examples were picked to show both good and bad results:
+
+![Table comparing handwriting with what each engine read. TrOCR reads Hooded Merganser and Phalacrocorax auritus correctly where EasyOCR does not, but turns two crowded boxes into 25 May 1944 and Independent Party](images/engine-comparison.png)
+
+> **Warning:** TrOCR can invent text that looks real. “25 May 1944” is not on the Illinois page. It came from a box that caught several lines at once. Always check the results against the original.
 
 
 
@@ -289,12 +324,14 @@ print((trocr_results[sample_img] or "")[:400] if sample_img else "No images")
 
 We’ll parse **headings** commonly found on record cards using *regular expressions* (regex). **Edit these patterns** to match your institution’s forms.
 
+> **Note:** This step looks for a label followed by a value on the same line, such as “Object name: Clay bowl”. The two practice pages don’t have labels like that, so their fields and most of the charts in Step 10 will be empty. To see Steps 7–10 fill in, use record cards with labels.
+
 ```python
 # Choose which OCR output to parse: "trocr" (page text) or "easyocr" (line by line)
 USE_ENGINE = "trocr"  # or "easyocr"
 
 FIELD_PATTERNS = {
-    "accession_number": r"^(accession|acc\.?\s*no\.?|catalog\s*no\.?|cat\.?\s*no\.?)[\s:]*([A-Za-z0-9\-./]+)",
+    "accession_number": r"^(accession(?:\s*(?:number|no\.?))?|(?:acc\.?|catalog|cat\.?)\s*(?:number|no\.?))[\s:]*([A-Za-z0-9\-./]+)",
     "object_name":      r"^(object\s*name|artifact|item)[:\s]+(.+)",
     "creator_maker":    r"^(maker|artist|creator)[:\s]+(.+)",
     "culture":          r"^(culture|cultural\s*group)[:\s]+(.+)",
@@ -352,7 +389,8 @@ df.head()
 ```python
 def needs_review(row: pd.Series) -> bool:
     # Simple heuristics—edit to suit your workflow
-    if not row.get("accession_number"):
+    number = row.get("accession_number")
+    if pd.isna(number) or not number:
         return True
     if isinstance(row.get("full_text"), str) and len(row["full_text"]) < 40:
         return True
@@ -482,13 +520,16 @@ for t in texts:
     tokens.extend([w for w in tokenize(t) if w not in stop])
 
 common = pd.DataFrame(Counter(tokens).most_common(20), columns=["word","count"])
-display(common)
 
-plt.figure()
-common.set_index("word")["count"].plot(kind="bar", edgecolor="black")
-plt.title("Common Words in Provenance / Location / Notes")
-plt.xlabel("Word"); plt.ylabel("Count")
-plt.xticks(rotation=45, ha="right"); plt.tight_layout(); plt.show()
+if common.empty:
+    print("No provenance, location or notes text was found, so there is nothing to chart.")
+else:
+    display(common)
+    plt.figure()
+    common.set_index("word")["count"].plot(kind="bar", edgecolor="black")
+    plt.title("Common Words in Provenance / Location / Notes")
+    plt.xlabel("Word"); plt.ylabel("Count")
+    plt.xticks(rotation=45, ha="right"); plt.tight_layout(); plt.show()
 ```
 
 *(Optional) Word cloud for a quick visual feel:*
@@ -499,9 +540,11 @@ except ImportError:
     !pip -q install wordcloud
 from wordcloud import WordCloud
 
-text_blob = " ".join(tokens)
-wc = WordCloud(width=900, height=400).generate(text_blob)
-plt.figure(figsize=(9,4)); plt.imshow(wc); plt.axis("off"); plt.title("Provenance Word Cloud"); plt.show()
+if tokens:
+    wc = WordCloud(width=900, height=400).generate(" ".join(tokens))
+    plt.figure(figsize=(9,4)); plt.imshow(wc); plt.axis("off"); plt.title("Provenance Word Cloud"); plt.show()
+else:
+    print("No words to draw.")
 ```
 
 ### 10.4 Missing data (where are the gaps?)
