@@ -108,7 +108,6 @@ If you’d rather not copy the code yourself, [open the ready-made notebook in C
 - **`pillow`**: The main image library in Python (open, save, grayscale, sharpen, etc.).  
 - **`easyocr`**: OCR engine #1—fast, multi-language, line-by-line results with **confidence scores**.  
 - **`transformers`**: Modern ML models; we’ll use it for **TrOCR**, which is trained on handwriting.  
-- **`timm`**: A helper library required by TrOCR.
 
 **Why not just one library?**  
 No single library does all steps reliably. This is a toolkit: each tool is specialized, like having both a screwdriver and a hammer.
@@ -117,7 +116,7 @@ No single library does all steps reliably. This is a toolkit: each tool is speci
 ```python
 !apt-get -q update
 !apt-get -q install -y poppler-utils
-!pip -q install easyocr pillow pdf2image transformers==4.43.3 timm==0.9.16
+!pip -q install easyocr pillow pdf2image transformers
 print("Install complete.")
 ```
 
@@ -139,7 +138,7 @@ from PIL import Image, ImageOps, ImageFilter
 
 import easyocr
 from pdf2image import convert_from_path
-from transformers import pipeline
+from transformers import TrOCRProcessor, VisionEncoderDecoderModel
 
 print("Libraries imported.")
 ```
@@ -289,8 +288,19 @@ Each result has a `bbox`, the box where EasyOCR found text. Here are those boxes
 
 ```python
 import torch
-device = 0 if torch.cuda.is_available() else -1  # use the GPU if there is one
-trocr = pipeline(task="image-to-text", model="microsoft/trocr-base-handwritten", device=device)
+device = "cuda" if torch.cuda.is_available() else "cpu"  # use the GPU if there is one
+model_name = "microsoft/trocr-base-handwritten"
+processor = TrOCRProcessor.from_pretrained(model_name)
+trocr = VisionEncoderDecoderModel.from_pretrained(model_name).to(device)
+
+def read_lines(crops, batch_size=8):
+    # Read a few line images at a time and return their text
+    texts = []
+    for start in range(0, len(crops), batch_size):
+        batch = processor(images=crops[start:start + batch_size], return_tensors="pt")
+        ids = trocr.generate(batch.pixel_values.to(device), max_new_tokens=64)
+        texts.extend(processor.batch_decode(ids, skip_special_tokens=True))
+    return texts
 
 def trocr_page(path: str) -> str:
     # TrOCR reads one line at a time, so cut out each line that EasyOCR found
@@ -301,14 +311,15 @@ def trocr_page(path: str) -> str:
         ys = [point[1] for point in line["bbox"]]
         crops.append(img.crop((int(max(0, min(xs) - 8)), int(max(0, min(ys) - 6)),
                                int(max(xs) + 8), int(max(ys) + 6))))
-    out = trocr(crops, batch_size=8) if crops else []
-    return "\n".join(o[0]["generated_text"] for o in out)
+    return "\n".join(read_lines(crops))
 
 trocr_results = {p: trocr_page(p) for p in proc_paths}
 print((trocr_results[sample_img] or "")[:400] if sample_img else "No images")
 ```
 
-These examples were picked to show both good and bad results:
+> **Note:** You may see messages about a missing “HF_TOKEN” or two “MISSING” model weights. Both are normal, and you can ignore them.
+
+These examples were picked to show both good and bad results. Yours may differ slightly:
 
 ![Table comparing handwriting with what each engine read. TrOCR reads Hooded Merganser and Phalacrocorax auritus correctly where EasyOCR does not, but turns two crowded boxes into 25 May 1944 and Independent Party](images/engine-comparison.png)
 

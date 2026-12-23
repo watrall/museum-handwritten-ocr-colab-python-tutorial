@@ -1,8 +1,7 @@
 easyocr
 pillow
 pdf2image
-transformers==4.43.3
-timm==0.9.16
+transformers
 matplotlib
 pandas
 wordcloud
